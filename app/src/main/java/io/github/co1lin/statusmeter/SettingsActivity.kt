@@ -60,9 +60,12 @@ class SettingsActivity : Activity() {
         switch("Don't count VPN traffic twice", prefs::excludeVpn)
 
         header("Position")
+        switch("Auto: beside the camera, clear of icons", prefs::autoPlace)
+        switch("Auto: prefer the right of the camera", prefs::preferRight)
+        note("When auto is off, use these instead:")
         switch("Measure from the right edge", prefs::alignRight)
         slider("Distance from edge", prefs::offsetX, 0, 400) { "$it dp" }
-        slider("Vertical nudge", prefs::offsetY, -20, 20) { "$it dp" }
+        slider("Vertical nudge (auto too)", prefs::offsetY, -20, 20) { "$it dp" }
 
         header("Look")
         switch("Dark text (for light status bars)", prefs::darkText)
@@ -101,6 +104,15 @@ class SettingsActivity : Activity() {
             isAllCaps = true
             alpha = 0.7f
             setPadding(0, dp(20), 0, dp(4))
+        })
+    }
+
+    private fun note(text: String) {
+        root.addView(TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            alpha = 0.7f
+            setPadding(0, dp(8), 0, 0)
         })
     }
 

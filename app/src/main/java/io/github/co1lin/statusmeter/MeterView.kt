@@ -41,6 +41,21 @@ class MeterView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun setTemplates(t: List<String>) {
+        if (t == templates) return
+        templates = t
+        requestLayout()
+        invalidate()
+    }
+
+    /** Width the view would take with these column templates, padding included. */
+    fun widthFor(t: List<String>): Int {
+        var w = 0f
+        for (s in t) w += ceil(cellWidth(s))
+        if (t.size > 1) w += gapPx * (t.size - 1)
+        return ceil(w).toInt() + ceil(paint.textSize * 0.2f).toInt() * 2
+    }
+
     fun setColumns(cols: List<Pair<String, String>>) {
         columns = cols
         invalidate()

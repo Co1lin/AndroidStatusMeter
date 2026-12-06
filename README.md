@@ -19,7 +19,16 @@ No root, no Shizuku, no persistent notification, and **it keeps working after a 
 
 The meter is drawn by an **accessibility service** in a `TYPE_ACCESSIBILITY_OVERLAY` window. Android restarts enabled accessibility services by itself after a reboot, so the meter comes back without needing a boot receiver or a foreground service. These overlays also sit above the status bar and don't intercept touches.
 
-The service subscribes only to window-change events. It uses them to hide the meter while the notification shade, lock screen or a full-screen app covers the status bar. It never reads screen content.
+The service uses window-change events to hide the meter while the notification shade, lock screen or a full-screen app covers the status bar.
+
+**Auto-placement** (on by default) keeps the meter clear of the status bar icons. System UI's status bar is built from views with stable ids, and their positions are visible to accessibility services:
+
+```
+[clock + notification icons]     gap │ cutout │ gap     [system icons + battery]
+ status_bar_start_side_content       cutout_space_view     status_bar_end_side_content
+```
+
+The meter goes right next to the camera cutout, on the preferred side if it fits there, otherwise on the other side. Because it hugs the cutout instead of the icons, it stays still while icons come and go. If neither side has room, it gets narrower step by step: first it drops the C/M labels, then it shows only the first column (network speed). Only if even that doesn't fit does it hide, until room frees up. Positions are re-read every update and whenever a notification arrives. Only positions and view ids are used; no text or other screen content is read. With no cutout (landscape) the meter is centred between the two sides. If a System UI update renames these ids, the meter falls back to the manual position.
 
 Sampling stops while the screen is off.
 
@@ -45,6 +54,8 @@ Open the **Status Meter** app to choose what to show and to adjust the position 
 ```sh
 adb shell setprop log.tag.StatusMeter DEBUG
 adb logcat -s StatusMeter
+# Debug builds only: pretend the left-side icons are 200 px wider, to test the narrow forms
+adb shell setprop debug.statusmeter.reserve 200
 ```
 
 ## License

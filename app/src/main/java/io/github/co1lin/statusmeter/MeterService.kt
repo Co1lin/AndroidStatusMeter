@@ -42,11 +42,16 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private var screenOn = true
     private var shadeOpen = false
     private var statusBarVisible = true
+    /** Auto-placement found no gap wide enough beside the camera, even at the most compact level. */
+    private var noRoom = false
+    /** 0 = full, 1 = without C/M labels, 2 = first column only. Raised when space is short. */
+    private var compact = 0
     private var lastCpu: Double? = null
     private var lastNet: Pair<Double, Double>? = null
 
     private val tick = object : Runnable {
         override fun run() {
+            if (prefs.autoPlace) readWindows() // pick up status bar icons coming and going
             update()
             val interval = prefs.intervalMs.toLong().coerceAtLeast(250)
             // Align to interval boundaries so the work batches with other periodic wakeups.
@@ -98,25 +103,103 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private fun readWindows() {
         val screen = wm.currentWindowMetrics.bounds
         val r = Rect()
-        var bar = false
+        var bar: AccessibilityWindowInfo? = null
         var cover = false
         for (w in windows) {
             if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
             w.getBoundsInScreen(r)
             when {
                 r.height() > screen.height() / 2 -> cover = true
-                r.top == 0 && r.width() >= screen.width() * 0.9 -> bar = true
+                r.top == 0 && r.width() >= screen.width() * 0.9 -> bar = w
             }
         }
         val shade = prefs.hideShade && cover
-        if (shade != shadeOpen || bar != statusBarVisible) {
+        val room = if (prefs.autoPlace && bar != null && !cover) autoPlace(bar) else !noRoom
+        if (shade != shadeOpen || (bar != null) != statusBarVisible || room == noRoom) {
             shadeOpen = shade
-            statusBarVisible = bar
+            statusBarVisible = bar != null
+            noRoom = !room
             applyVisibility()
         }
     }
 
+    /**
+     * Puts the meter in the free space right beside the camera cutout, on the preferred side if it
+     * fits there, else on the other side. If it fits nowhere, it tries narrower forms (see [compact])
+     * before giving up. Hugging the cutout (rather than the icons) keeps the meter
+     * still while icons come and go. The layout comes from System UI's own views, found by id:
+     *
+     *   [clock + notification icons]   gap | cutout | gap   [system icons + battery]
+     *    status_bar_start_side_content     cutout_space_view   status_bar_end_side_content
+     *
+     * With no cutout (e.g. landscape) the meter is centred in the space between the two sides.
+     * Returns false when there is no room anywhere. Keeps the manual position if the ids are missing.
+     */
+    private fun autoPlace(bar: AccessibilityWindowInfo): Boolean {
+        val v = view ?: return true
+        val root = bar.root ?: return true
+        fun find(id: String): Rect? = root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/$id")
+            .firstOrNull { it.isVisibleToUser }
+            ?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
+            ?.takeIf { !it.isEmpty }
+        val start = find("status_bar_start_side_content")
+        val end = find("status_bar_end_side_content")
+        val cutout = find("cutout_space_view")
+        if (start == null && end == null) return true // unknown layout: leave the manual position
+
+        val barBounds = Rect().also { bar.getBoundsInScreen(it) }
+        val left = (start?.right ?: barBounds.left) + debugReserve()
+        val right = end?.left ?: barBounds.right
+        val m = dp(4)
+
+        fun xFor(w: Int): Int? = if (cutout == null) {
+            ((left + right - w) / 2).takeIf { it >= left + m && it + w <= right - m }
+        } else {
+            val rightOfCutout = (cutout.right + m).takeIf { it + w <= right - m }
+            val leftOfCutout = (cutout.left - m - w).takeIf { it >= left + m }
+            if (prefs.preferRight) rightOfCutout ?: leftOfCutout else leftOfCutout ?: rightOfCutout
+        }
+
+        var x: Int? = null
+        var previous: List<String>? = null
+        for (level in 0..MAX_COMPACT) {
+            val t = templatesFor(level)
+            if (t == previous) continue
+            previous = t
+            x = xFor(v.widthFor(t)) ?: continue
+            if (level != compact) {
+                compact = level
+                v.setTemplates(t)
+                render()
+            }
+            break
+        }
+        if (x != null && (lp.x != x || lp.gravity != Gravity.TOP or Gravity.START || lp.y != dp(prefs.offsetY))) {
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.x = x
+            lp.y = dp(prefs.offsetY)
+            runCatching { wm.updateViewLayout(v, lp) }
+        }
+        return x != null
+    }
+
+    /**
+     * Debug builds only: `adb shell setprop debug.statusmeter.reserve 200` pretends the left-side
+     * icons are 200 px wider, to exercise the narrow and no-room paths without real notifications.
+     */
+    private fun debugReserve(): Int {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return 0
+        return runCatching {
+            ProcessBuilder("getprop", "debug.statusmeter.reserve").start()
+                .inputStream.bufferedReader().readText().trim().toInt()
+        }.getOrDefault(0)
+    }
+
+    private fun dp(x: Int) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, x.toFloat(), resources.displayMetrics).roundToInt()
+
     override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
+        noRoom = false
         applyStyle()
         readWindows()
         restartSampling()
@@ -142,12 +225,9 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private fun applyStyle(add: Boolean = false) {
         val v = view ?: return
         val dm = resources.displayMetrics
-        fun dp(x: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, x.toFloat(), dm).roundToInt()
 
-        val templates = buildList {
-            if (prefs.showNet) add("↓\t" + if (prefs.bits) "888Mb" else "888K")
-            if (prefs.showCpu || prefs.showRam) add(if (prefs.labels) "M\t100%" else "100%")
-        }
+        if (!prefs.autoPlace) compact = 0
+        val templates = templatesFor(compact)
         v.configure(
             textSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, prefs.textSizeTenths / 10f, dm),
             lineSpacing = prefs.lineSpacingPct / 100f,
@@ -159,17 +239,30 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
             .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
             .takeIf { it > 0 } ?: dp(24)
         lp.height = statusBarH
-        lp.gravity = Gravity.TOP or if (prefs.alignRight) Gravity.END else Gravity.START
-        lp.x = dp(prefs.offsetX)
+        if (!prefs.autoPlace) {
+            lp.gravity = Gravity.TOP or if (prefs.alignRight) Gravity.END else Gravity.START
+            lp.x = dp(prefs.offsetX)
+        }
         lp.y = dp(prefs.offsetY)
         if (add) wm.addView(v, lp) else runCatching { wm.updateViewLayout(v, lp) }
     }
 
+    /** Widest text each column can show, at a given [compact] level. */
+    private fun templatesFor(level: Int): List<String> {
+        val t = buildList {
+            if (prefs.showNet) add("↓\t" + if (prefs.bits) "888Mb" else "888K")
+            if (prefs.showCpu || prefs.showRam) add(if (prefs.labels && level == 0) "M\t100%" else "100%")
+        }
+        return if (level >= 2) t.take(1) else t
+    }
+
     private fun applyVisibility() {
-        val show = prefs.enabled && screenOn && !shadeOpen && (statusBarVisible || !prefs.hideFullscreen) &&
+        val show = prefs.enabled && screenOn && !shadeOpen && !noRoom &&
+            (statusBarVisible || !prefs.hideFullscreen) &&
             (prefs.showNet || prefs.showCpu || prefs.showRam)
         if (Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, "visible=$show screenOn=$screenOn shade=$shadeOpen statusBar=$statusBarVisible")
+            Log.d(TAG, "visible=$show screenOn=$screenOn shade=$shadeOpen statusBar=$statusBarVisible " +
+                "noRoom=$noRoom compact=$compact x=${lp.x}")
         }
         view?.visibility = if (show) View.VISIBLE else View.GONE
     }
@@ -186,12 +279,17 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     }
 
     private fun update() {
-        val v = view ?: return
+        if (view == null) return
         val netNow = if (prefs.showNet) net.sample(prefs.excludeVpn) else null
         val cpuNow = if (prefs.showCpu) cpu.sample() else null
         if (netNow != null) lastNet = netNow
         if (cpuNow != null) lastCpu = cpuNow
         if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "cpu=$cpuNow net=$netNow")
+        render()
+    }
+
+    private fun render() {
+        val v = view ?: return
         if (v.visibility != View.VISIBLE) return
 
         val cols = ArrayList<Pair<String, String>>(2)
@@ -200,7 +298,7 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
             cols += Pair("↑\t" + rate(up), "↓\t" + rate(down))
         }
         val cpuText = lastCpu?.let { pct(it) } ?: "–"
-        val label = prefs.labels
+        val label = prefs.labels && compact == 0
         when {
             prefs.showCpu && prefs.showRam -> cols += Pair(
                 if (label) "C\t$cpuText" else cpuText,
@@ -209,7 +307,7 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
             prefs.showCpu -> cols += Pair("CPU", cpuText)
             prefs.showRam -> cols += Pair("RAM", pct(mem.sample()))
         }
-        v.setColumns(cols)
+        v.setColumns(if (compact >= 2) cols.take(1) else cols)
     }
 
     private fun pct(f: Double) = "${(f * 100).roundToInt().coerceIn(0, 100)}%"
@@ -228,5 +326,6 @@ class MeterService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     companion object {
         private const val TAG = "StatusMeter"
+        private const val MAX_COMPACT = 2
     }
 }

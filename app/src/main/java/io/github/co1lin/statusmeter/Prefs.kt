@@ -15,6 +15,9 @@ class Prefs(context: Context) {
     var excludeVpn by bool("exclude_vpn", true)
     var hideFullscreen by bool("hide_fullscreen", true)
     var hideShade by bool("hide_shade", true)
+    /** Place the meter automatically in the free space beside the camera cutout. */
+    var autoPlace by bool("auto_place", true)
+    var preferRight by bool("prefer_right", true)
     var alignRight by bool("align_right", false)
     var darkText by bool("dark_text", false)
     var labels by bool("labels", true)
