@@ -61,6 +61,7 @@ PY
       serial="$PHONE_HOST:$p"
       break
     fi
+    "$ADB" disconnect "$PHONE_HOST:$p" >/dev/null 2>&1 || true
   done
   [ -n "$serial" ] || { echo "Could not connect. Is Wireless debugging on? Pass the port it shows." >&2; exit 1; }
 fi
