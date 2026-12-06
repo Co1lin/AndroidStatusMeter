@@ -54,8 +54,10 @@ asyncio.run(main())
 PY
 )
   fi
+  # Other services may also listen in that range; a port that isn't adb fails or times out.
+  to=""; command -v timeout >/dev/null && to="timeout 8"
   for p in $port; do
-    if "$ADB" connect "$PHONE_HOST:$p" 2>&1 | grep -q "connected to"; then
+    if $to "$ADB" connect "$PHONE_HOST:$p" 2>&1 | grep -q "connected to"; then
       serial="$PHONE_HOST:$p"
       break
     fi
